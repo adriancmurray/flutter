@@ -139,6 +139,7 @@ class _DialogWindowRoute<T> extends Route<T> {
       title: 'Dialog',
       delegate: _DialogWindowDelegate(this),
       preferredSize: preferredSize,
+      preferredConstraints: preferredSize == null ? const BoxConstraints() : null,
     );
   }
 
@@ -165,7 +166,13 @@ class _DialogWindowRoute<T> extends Route<T> {
     final NavigatorState? nav = navigator;
     final BuildContext? routeContext = nav?.context;
     if (routeContext != null && nav != null) {
-      _entry = WindowEntry(controller: _controller!, builder: builder);
+      _entry = WindowEntry(
+        controller: _controller!,
+        builder: (BuildContext context) => Overlay.wrap(
+          alwaysSizeToContent: true,
+          child: UnconstrainedBox(child: builder(context)),
+        ),
+      );
       _registry?.register(_entry!);
     }
   }

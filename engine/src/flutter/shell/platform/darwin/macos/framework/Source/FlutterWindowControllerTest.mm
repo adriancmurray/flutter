@@ -318,8 +318,19 @@ TEST_F(FlutterWindowControllerTest, ClosesAllWindowsOnEngineRestart) {
   EXPECT_NE(viewController2, nil);
   EXPECT_NE(viewController3, nil);
 
+  // A visible key window resigns key status as restart tears it down. The
+  // delegate must not query the view identifier after disposal detaches it.
+  [viewController1.view.window makeKeyAndOrderFront:nil];
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+
   // Close all windows on engine restart
-  [engine engineCallbackOnPreEngineRestart];
+  NSException* restartException = nil;
+  @try {
+    [engine engineCallbackOnPreEngineRestart];
+  } @catch (NSException* exception) {
+    restartException = exception;
+  }
+  EXPECT_EQ(restartException, nil);
 
   // Verify all windows are closed and view controllers are disposed
   viewController1 = [engine viewControllerForIdentifier:handle1];
@@ -329,6 +340,41 @@ TEST_F(FlutterWindowControllerTest, ClosesAllWindowsOnEngineRestart) {
   EXPECT_EQ(viewController2, nil);
   EXPECT_EQ(viewController3, nil);
 };
+
+TEST_F(FlutterWindowControllerTest, DialogWithoutPreferredSizeUsesFirstContentSize) {
+  FlutterWindowCreationRequest request{
+      .has_constraints = true,
+      .constraints{
+          .min_width = 0,
+          .min_height = 0,
+          .max_width = 1000,
+          .max_height = 1000,
+      },
+      .on_should_close = [] {},
+      .on_will_close = [] {},
+      .notify_listeners = [] {},
+  };
+  FlutterEngine* engine = GetFlutterEngine();
+  int64_t engine_id = reinterpret_cast<int64_t>(engine);
+
+  IsolateScope isolate_scope(isolate());
+  int64_t handle = InternalFlutter_WindowController_CreateDialogWindow(engine_id, &request);
+
+  FlutterViewController* viewController = [engine viewControllerForIdentifier:handle];
+  FlutterView* flutterView = viewController.flutterView;
+  NSWindow* window = flutterView.window;
+
+  EXPECT_NE(flutterView.sizingDelegate, nil);
+  EXPECT_EQ(window.isVisible, NO);
+
+  if (flutterView.sizingDelegate != nil) {
+    [flutterView.sizingDelegate viewDidUpdateContents:flutterView withSize:NSMakeSize(240, 120)];
+  }
+
+  EXPECT_EQ(window.contentView.bounds.size.width, 240);
+  EXPECT_EQ(window.contentView.bounds.size.height, 120);
+  EXPECT_EQ(window.isVisible, YES);
+}
 
 TEST_F(FlutterWindowControllerTest, ViewMetricsRespectPositionCallbackConstraints) {
   IsolateScope isolate_scope(isolate());

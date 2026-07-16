@@ -2,7 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'dart:ui' show Display;
+import 'dart:ui' show Display, ViewConstraints;
+import 'package:flutter/material.dart';
 import 'package:flutter/src/foundation/_features.dart' show isWindowingEnabled;
 import 'package:flutter/src/widgets/_window.dart'
     show
@@ -19,11 +20,11 @@ import 'package:flutter/src/widgets/_window.dart'
         SatelliteWindowController,
         TooltipWindow,
         TooltipWindowController,
+        WindowManager,
         WindowScope,
         WindowingOwner,
         createDefaultWindowingOwner;
 import 'package:flutter/src/widgets/_window_positioner.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'multi_view_testing.dart';
@@ -77,8 +78,15 @@ class _StubRegularWindowController extends RegularWindowController {
 }
 
 class _StubDialogWindowController extends DialogWindowController {
-  _StubDialogWindowController(WidgetTester tester) : super.empty() {
-    rootView = FakeView(tester.view);
+  _StubDialogWindowController(WidgetTester tester, {bool sizedToContent = false}) : super.empty() {
+    final view = FakeView(tester.view, viewId: 101);
+    if (sizedToContent) {
+      view.physicalConstraints = ViewConstraints(
+        maxWidth: view.physicalSize.width,
+        maxHeight: view.physicalSize.height,
+      );
+    }
+    rootView = view;
   }
 
   @override
@@ -113,6 +121,31 @@ class _StubDialogWindowController extends DialogWindowController {
 
   @override
   void destroy() {}
+}
+
+class _StubWindowingOwner implements WindowingOwner {
+  _StubWindowingOwner(this.tester);
+
+  final WidgetTester tester;
+  BoxConstraints? dialogPreferredConstraints;
+
+  @override
+  DialogWindowController createDialogWindowController({
+    required DialogWindowControllerDelegate delegate,
+    Size? preferredSize,
+    BoxConstraints? preferredConstraints,
+    BaseWindowController? parent,
+    String? title,
+    bool decorated = true,
+  }) {
+    dialogPreferredConstraints = preferredConstraints;
+    return _StubDialogWindowController(tester, sizedToContent: preferredConstraints != null);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    throw UnsupportedError('Not implemented by the windowing test owner.');
+  }
 }
 
 class _StubTooltipWindowController extends TooltipWindowController {
@@ -276,6 +309,15 @@ void main() {
 
         expect(() => WindowScope.of(context), throwsUnsupportedError);
       });
+
+      testWidgets('WindowManager renders its child when windowing is disabled', (
+        WidgetTester tester,
+      ) async {
+        const childKey = ValueKey<String>('child');
+        await tester.pumpWidget(const WindowManager(child: SizedBox(key: childKey)));
+
+        expect(find.byKey(childKey), findsOneWidget);
+      });
     });
 
     group('isWindowingEnabled is true', () {
@@ -299,6 +341,106 @@ void main() {
           wrapWithView: false,
           DialogWindow(controller: controller, child: Container()),
         );
+      });
+
+      testWidgets('showRawDialog sizes native dialog content to its overlay', (
+        WidgetTester tester,
+      ) async {
+        final WindowingOwner previousOwner = WidgetsBinding.instance.windowingOwner;
+        WidgetsBinding.instance.windowingOwner = _StubWindowingOwner(tester);
+        addTearDown(() => WidgetsBinding.instance.windowingOwner = previousOwner);
+
+        late BuildContext dialogContext;
+        await tester.pumpWidget(
+          WindowManager(
+            child: WidgetsApp(
+              color: const Color(0xFFFFFFFF),
+              pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) {
+                return PageRouteBuilder<T>(
+                  settings: settings,
+                  pageBuilder:
+                      (
+                        BuildContext context,
+                        Animation<double> animation,
+                        Animation<double> secondaryAnimation,
+                      ) => builder(context),
+                );
+              },
+              home: Builder(
+                builder: (BuildContext context) {
+                  dialogContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        showRawDialog<void>(
+          context: dialogContext,
+          builder: (_) => const Align(child: SizedBox(width: 240, height: 120)),
+        );
+        await tester.pump();
+
+        final Finder dialogOverlay = find.descendant(
+          of: find.byType(DialogWindow),
+          matching: find.byType(Overlay),
+        );
+        final Iterable<Overlay> dialogOverlays = tester.widgetList<Overlay>(dialogOverlay);
+        expect(dialogOverlays.any((Overlay overlay) => overlay.alwaysSizeToContent), isTrue);
+        expect(tester.getSize(dialogOverlay), const Size(240, 120));
+        expect(
+          (WidgetsBinding.instance.windowingOwner as _StubWindowingOwner)
+              .dialogPreferredConstraints,
+          const BoxConstraints(),
+        );
+      });
+
+      testWidgets('showDialog shrink-wraps native Material dialog content', (
+        WidgetTester tester,
+      ) async {
+        final WindowingOwner previousOwner = WidgetsBinding.instance.windowingOwner;
+        WidgetsBinding.instance.windowingOwner = _StubWindowingOwner(tester);
+        addTearDown(() => WidgetsBinding.instance.windowingOwner = previousOwner);
+
+        late BuildContext dialogContext;
+        await tester.pumpWidget(
+          WindowManager(
+            child: MaterialApp(
+              home: Builder(
+                builder: (BuildContext context) {
+                  dialogContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        showDialog<void>(
+          context: dialogContext,
+          builder: (BuildContext context) => AlertDialog(
+            title: const Text('Delete card?'),
+            content: const Text('This cannot be undone.'),
+            actions: <Widget>[
+              TextButton(onPressed: () {}, child: const Text('Cancel')),
+              TextButton(onPressed: () {}, child: const Text('Delete')),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        final Finder dialogOverlay = find.descendant(
+          of: find.byType(DialogWindow),
+          matching: find.byWidgetPredicate(
+            (Widget widget) => widget is Overlay && widget.alwaysSizeToContent,
+          ),
+        );
+        final Size dialogSize = tester.getSize(dialogOverlay);
+        expect(dialogSize.width, 560);
+        expect(dialogSize.height, greaterThan(100));
+        expect(dialogSize.height, lessThan(600));
       });
 
       testWidgets('Can access WindowScope.of for regular windows', (WidgetTester tester) async {

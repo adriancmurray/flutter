@@ -86,6 +86,7 @@ class WindowingOwnerMacOS extends WindowingOwner {
       owner: this,
       delegate: delegate,
       preferredSize: preferredSize,
+      preferredConstraints: preferredConstraints,
       title: title,
       decorated: decorated,
     );
@@ -106,6 +107,7 @@ class WindowingOwnerMacOS extends WindowingOwner {
       owner: this,
       delegate: delegate,
       preferredSize: preferredSize,
+      preferredConstraints: preferredConstraints,
       parent: parent,
       title: title,
       decorated: decorated,

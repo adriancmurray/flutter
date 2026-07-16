@@ -2414,7 +2414,7 @@ class WindowManager extends StatefulWidget {
 }
 
 class _WindowManagerState extends State<WindowManager> {
-  final WindowRegistry _registry = WindowRegistry();
+  late final WindowRegistry _registry = WindowRegistry();
 
   @override
   Widget build(BuildContext context) {

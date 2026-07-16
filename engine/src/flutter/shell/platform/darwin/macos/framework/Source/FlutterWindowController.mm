@@ -28,6 +28,7 @@
 @property(readonly, nonatomic) NSWindow* window;
 @property(readonly, nonatomic) FlutterViewController* flutterViewController;
 @property(readwrite, nonatomic) BOOL closeWhenParentResignsKey;
+@property(readwrite, nonatomic) dispatch_block_t onFirstFrame;
 
 - (instancetype)initWithWindow:(NSWindow*)window
          flutterViewController:(FlutterViewController*)viewController
@@ -93,10 +94,16 @@
 }
 
 - (void)windowDidBecomeKey:(NSNotification*)notification {
+  if (!_flutterViewController.attached) {
+    return;
+  }
   [_flutterViewController.engine windowDidBecomeKey:_flutterViewController.viewIdentifier];
 }
 
 - (void)windowDidResignKey:(NSNotification*)notification {
+  if (!_flutterViewController.attached) {
+    return;
+  }
   [_flutterViewController.engine windowDidResignKey:_flutterViewController.viewIdentifier];
   [[_flutterViewController.engine windowController] windowDidResignKey:self];
 }
@@ -197,6 +204,13 @@ static void FlipRect(NSRect& rect, const NSRect& globalScreenFrame) {
 - (void)viewDidUpdateContents:(FlutterView*)view withSize:(NSSize)newSize {
   if (_creationRequest.on_get_window_position == nullptr) {
     // There is no positioner associated with this window.
+    if (view.sizedToContents) {
+      [view.window setContentSize:newSize];
+    }
+    if (self.onFirstFrame != nil) {
+      self.onFirstFrame();
+      self.onFirstFrame = nil;
+    }
     return;
   }
 
@@ -300,6 +314,11 @@ static void FlipRect(NSRect& rect, const NSRect& globalScreenFrame) {
   window.delegate = owner;
   [_windows addObject:owner];
 
+  if (!request->has_size) {
+    controller.flutterView.sizingDelegate = owner;
+    [controller.flutterView constraintsDidChange];
+  }
+
   NSWindow* parent = nil;
 
   if (request->parent_view_id != 0) {
@@ -314,19 +333,21 @@ static void FlipRect(NSRect& rect, const NSRect& globalScreenFrame) {
     }
   }
 
-  if (parent != nil) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      // beginCriticalSheet blocks with nested run loop until the
-      // sheet animation is finished.
-      [parent beginCriticalSheet:window
-               completionHandler:^(NSModalResponse response){
-               }];
-    });
-
-  } else {
-    [window setIsVisible:YES];
-    [window makeKeyAndOrderFront:nil];
-  }
+  FML_DCHECK(owner.onFirstFrame == nil);
+  owner.onFirstFrame = ^{
+    if (parent != nil) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        // beginCriticalSheet blocks with nested run loop until the
+        // sheet animation is finished.
+        [parent beginCriticalSheet:window
+                 completionHandler:^(NSModalResponse response){
+                 }];
+      });
+    } else {
+      [window setIsVisible:YES];
+      [window makeKeyAndOrderFront:nil];
+    }
+  };
 
   return controller.viewIdentifier;
 }
@@ -477,18 +498,31 @@ static void FlipRect(NSRect& rect, const NSRect& globalScreenFrame) {
     for (NSWindow* win in owner.window.childWindows) {
       [self destroyWindow:win];
     }
+    if (owner.window.sheetParent != nil) {
+      [owner.window.sheetParent endSheet:owner.window];
+    } else if (owner.window.parentWindow != nil) {
+      [owner.window.parentWindow removeChildWindow:owner.window];
+    }
     // Make sure to unregister the controller from the engine and remove the FlutterView
     // before destroying the window and Flutter NSView.
     [owner.flutterViewController dispose];
     owner.window.delegate = nil;
+    [owner.window orderOut:nil];
     [owner.window close];
     [owner windowWillClose];
   }
 }
 
 - (void)closeAllWindows {
-  for (FlutterWindowOwner* owner in _windows) {
+  for (FlutterWindowOwner* owner in [_windows reverseObjectEnumerator]) {
+    if (owner.window.sheetParent != nil) {
+      [owner.window.sheetParent endSheet:owner.window];
+    } else if (owner.window.parentWindow != nil) {
+      [owner.window.parentWindow removeChildWindow:owner.window];
+    }
     [owner.flutterViewController dispose];
+    owner.window.delegate = nil;
+    [owner.window orderOut:nil];
     [owner.window close];
   }
   [_windows removeAllObjects];
@@ -507,7 +541,7 @@ static BOOL IsChildAncestor(NSWindow* child, NSWindow* ancestor) {
 }
 
 - (void)windowDidResignKey:(FlutterWindowOwner*)parent {
-  for (FlutterWindowOwner* possibleChild in _windows) {
+  for (FlutterWindowOwner* possibleChild in [_windows copy]) {
     if (possibleChild.closeWhenParentResignsKey &&
         IsChildAncestor(possibleChild.window, parent.window)) {
       [possibleChild windowShouldClose:possibleChild.window];
